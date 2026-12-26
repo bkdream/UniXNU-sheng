@@ -47,6 +47,11 @@ jobs:
 
   images:
     if: ${{ !inputs.export_build_inputs }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        lane: [1, 2, 3]
     runs-on: macos-26
     timeout-minutes: 360
     env:
@@ -139,7 +144,7 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}-lane${{ matrix.lane }}
           restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
@@ -206,7 +211,7 @@ jobs:
         id: kernel-cache
         uses: actions/cache/restore@v4
         with:
-          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
+          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}-lane${{ matrix.lane }}
           restore-keys: ${{ steps.kernel-sdk.outputs.key }}-
           path: |
             ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
@@ -272,7 +277,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-${{ inputs.page_size }}
+          name: sheng-macos-27-${{ inputs.page_size }}-lane${{ matrix.lane }}
           path: artifacts/
           compression-level: 0
           retention-days: 1
@@ -280,7 +285,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: build-logs-${{ inputs.page_size }}
+          name: build-logs-${{ inputs.page_size }}-lane${{ matrix.lane }}
           path: |
             UniXNU/out/sheng/*/*/logs/*.log
             UniXNU/out/sheng/*/*/tree/build/native-metal/*.log
@@ -292,7 +297,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}-lane${{ matrix.lane }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -305,7 +310,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
+          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}-lane${{ matrix.lane }}
           path: |
             ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
