@@ -55,7 +55,9 @@ git -C NativeMetal checkout -q FETCH_HEAD
 echo "-- NativeMetal HEAD: $(git -C NativeMetal rev-parse --short HEAD) --"
 
 git clone --depth 1 https://github.com/UniXNU/uefi-sheng.git uefi-sheng
-git -C uefi-sheng checkout 5ab39e04dc2a06476681588376efde1631f2bb33
+git -C uefi-sheng fetch --depth 1 origin 5ab39e04dc2a06476681588376efde1631f2bb33
+git -C uefi-sheng checkout -q FETCH_HEAD
+echo "-- uefi-sheng HEAD: $(git -C uefi-sheng rev-parse --short HEAD) --"
 
 step 3/7 "选 Xcode（取本机已安装的最高版本）"
 XC=$(python3 - <<'PY'
