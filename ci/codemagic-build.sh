@@ -77,6 +77,21 @@ git -C uefi-sheng fetch --depth 1 origin 5ab39e04dc2a06476681588376efde1631f2bb3
 git -C uefi-sheng checkout -q FETCH_HEAD
 echo "-- uefi-sheng HEAD: $(git -C uefi-sheng rev-parse --short HEAD) --"
 
+step 2b/7 "把 UFS 驱动的根分区名改成 unixnu"
+UFSH=$(grep -rl 'static const char wanted\[\] = "userdata"' "$WORK/UniXNU" 2>/dev/null | head -1)
+if [ -z "${UFSH:-}" ]; then UFSH=$(find "$WORK/UniXNU" -name RootLayout.h 2>/dev/null | head -1); fi
+echo "RootLayout.h -> ${UFSH:-NOT FOUND}"
+if [ -n "${UFSH:-}" ]; then
+  sed -i '' 's/static const char wanted\[\] = "userdata";/static const char wanted[] = "unixnu";/' "$UFSH"
+  sed -i '' 's/*why = "no userdata partition";/*why = "no unixnu partition";/' "$UFSH" || true
+  echo "--- 补丁后的关键行 ---"
+  grep -n 'wanted\[\]' "$UFSH" || true
+  grep -n 'no unixnu partition' "$UFSH" || true
+else
+  echo "ERROR: RootLayout.h 未找到"
+  exit 1
+fi
+
 step 3/7 "选 Xcode（取本机已安装的最高版本）"
 XC=$(python3 - <<'PY'
 import glob, re
@@ -161,6 +176,9 @@ cd ../device
 scripts/package.sh --os macos-27 --page-size "$PAGE_SIZE" --ram "$RAM" --gpu-backend native --unixnu ../UniXNU --uefi ../uefi-sheng
 df -h "$WORK" | tail -1
 
+if [ "${SKIP_ROOT_IMAGE:-1}" = "1" ]; then
+  step 7/7 "跳过根镜像生成（已有可用根镜像）"
+else
 step 7/7 "生成根镜像"
 cd ../UniXNU
 python3 - <<'PY'
@@ -181,6 +199,7 @@ df -h "$WORK" | tail -1
 echo "== 压缩（稀疏保留） =="
 zstd -T4 -1 --sparse "$OUT/userdata-root.img" -o "$ROOT/userdata-root.img.zst" || true
 ls -lh "$ROOT/userdata-root.img.zst" 2>/dev/null || true
+fi
 step 8/8 "把 macOS 启动件取到产物目录"
 for f in payload.img kernel.macho kernel.macho.adt package.manifest.json; do
   p=$(find "$WORK" -type f -name "$f" 2>/dev/null | head -1)
