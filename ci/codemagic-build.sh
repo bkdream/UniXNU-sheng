@@ -1,0 +1,164 @@
+#!/bin/bash
+set -euo pipefail
+PAGE_SIZE="${PAGE_SIZE:-16k}"
+RAM="${RAM:-12gb}"
+ROOT="${CM_BUILD_DIR:-$(pwd)}"
+WORK="$ROOT/work"
+CORE_REF="24d4779e28a6536f18d42bdcb1ea5ce8f5a09009"   # v1.0.0 对齐的 UniXNU 提交
+NM_REF="7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"     # 该提交配套的 NativeMetal
+step(){ echo "== [${1}] ${2} @ $(date '+%H:%M:%S') =="; }
+
+echo "== 环境概览 =="
+echo "CPU/RAM: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || sysctl -n hw.model) / $(sysctl -n hw.memsize | awk '{printf "%.1f GB", $1/1073741824}')"
+df -h "$ROOT" | tail -1
+echo "UNIXNU_UNIQUE_CHIP_ID: ${UNIXNU_UNIQUE_CHIP_ID:-<未设置>}"
+echo "UNIXNU_LAB_PASSWORD: ${UNIXNU_LAB_PASSWORD:+<已设置>}${UNIXNU_LAB_PASSWORD:-<未设置>}"
+echo "CORE_REF=$CORE_REF  NM_REF=$NM_REF"
+
+export MAKEFLAGS="-j4 -l4"
+export CARGO_BUILD_JOBS=4
+export NINJA_STATUS="[%f/%t %r] "
+
+dump_failure_logs() {
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "== !! 构建失败，抓取子步骤日志 (exit=$rc) =="
+    for f in $(find "$WORK/UniXNU/out" -name '*.log' -mmin -60 2>/dev/null | sort | tail -8); do
+      echo "---- $f (tail 150) ----"
+      tail -150 "$f" 2>/dev/null
+    done
+    echo "---- 最近修改的日志文件 ----"
+    find "$WORK/UniXNU/out" -name '*.log' -mmin -60 2>/dev/null | sort | tail -25
+  fi
+  exit $rc
+}
+trap dump_failure_logs EXIT
+
+rm -rf "$WORK"; mkdir -p "$WORK"; cd "$WORK"
+
+step 1/7 "复制 device 源码"
+rsync -a --exclude 'work/' "$ROOT/" device/
+( cd device && git submodule update --init --recursive ) || true
+
+step 2/7 "克隆依赖仓库（UniXNU 固定到 v1.0.0 对齐提交）"
+git init -q UniXNU
+git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
+git -C UniXNU fetch --depth 1 origin "$CORE_REF"
+git -C UniXNU checkout -q FETCH_HEAD
+echo "-- UniXNU HEAD: $(git -C UniXNU rev-parse --short HEAD) --"
+git -C UniXNU submodule update --init --recursive --depth 1 || git -C UniXNU submodule update --init --recursive
+
+git init -q NativeMetal
+git -C NativeMetal remote add origin https://github.com/UniXNU/NativeMetal.git
+git -C NativeMetal fetch --depth 1 origin "$NM_REF"
+git -C NativeMetal checkout -q FETCH_HEAD
+echo "-- NativeMetal HEAD: $(git -C NativeMetal rev-parse --short HEAD) --"
+
+git clone --depth 1 https://github.com/UniXNU/uefi-sheng.git uefi-sheng
+git -C uefi-sheng checkout 5ab39e04dc2a06476681588376efde1631f2bb33
+
+step 3/7 "选 Xcode（取本机已安装的最高版本）"
+XC=$(python3 - <<'PY'
+import glob, re
+c = []
+for p in glob.glob('/Applications/Xcode*.app'):
+    m = re.search(r'Xcode[-_]?([0-9]+(?:\.[0-9]+)*)\.app$', p)
+    v = tuple(int(x) for x in m.group(1).split('.')) if m else (0,)
+    c.append((v, p))
+c.sort()
+print(c[-1][1] if c else '')
+PY
+)
+[ -n "${XC:-}" ] && export DEVELOPER_DIR="$XC/Contents/Developer"
+echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+xcodebuild -version
+
+step 4/7 "装构建依赖（brew）"
+brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
+
+if ! python3 -c 'import sys; sys.exit(0 if sys.version_info[:2]>=(3,14) else 1)'; then
+  echo "-- 当前 python3 低于 3.14，尝试 brew 安装 python@3.14 --"
+  brew install python@3.14 || true
+  P=$(brew --prefix python@3.14 2>/dev/null || true)
+  [ -n "$P" ] && export PATH="$P/bin:$PATH"
+fi
+python3 -V
+
+for v in 3.13 3.14 3.15 3.16; do
+  s="$HOME/.pyenv/shims/python$v"
+  if [ -e "$s" ]; then
+    if ! "$s" --version >/dev/null 2>&1; then rm -f "$s"; echo "removed broken shim: $s"; fi
+  fi
+done
+brew install python@3.13 || true
+
+LLVM_PREFIX=$(brew --prefix llvm); LLD_PREFIX=$(brew --prefix lld); BISON_PREFIX=$(brew --prefix bison)
+export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH"
+TK="$(pwd)/uefi-toolchain"; mkdir -p "$TK"
+for n in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do ln -sf "$LLVM_PREFIX/bin/$n" "$TK/$n"; done
+ln -sf "$LLD_PREFIX/bin/lld-link" "$TK/lld-link"
+export CLANG_BIN="$TK/"
+export NATIVE_METAL_DIR="$(pwd)/NativeMetal"
+export UNIXNU_NATIVEMETAL_DIR="$(pwd)/NativeMetal"
+RUST_CHANNEL=stable
+[ -f NativeMetal/rust-toolchain.toml ] && RUST_CHANNEL=$(python3 -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain',{}).get('channel','stable'))")
+echo "-- rust 通道: $RUST_CHANNEL --"
+RUSTUP_BIN="$(command -v rustup || true)"
+[ -n "$RUSTUP_BIN" ] || RUSTUP_BIN="/opt/homebrew/opt/rustup/bin/rustup"
+if [ ! -x "$RUSTUP_BIN" ]; then brew install rustup || true; RUSTUP_BIN="/opt/homebrew/opt/rustup/bin/rustup"; fi
+echo "rustup: $RUSTUP_BIN"
+if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+  "$RUSTUP_BIN" toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src || true
+fi
+TC_ROOT="$HOME/.rustup/toolchains"
+TC_DIR="$TC_ROOT/${RUST_CHANNEL}-aarch64-apple-darwin"
+if [ ! -d "$TC_DIR" ]; then TC_DIR="$(ls -d "$TC_ROOT"/* 2>/dev/null | head -1 || true)"; fi
+echo "toolchain dir: $TC_DIR"
+mkdir -p "$HOME/.cargo/bin"
+for b in cargo rustc rustdoc rustfmt; do
+  if [ -x "$TC_DIR/bin/$b" ]; then ln -sf "$TC_DIR/bin/$b" "$HOME/.cargo/bin/$b"; fi
+done
+ln -sf "$RUSTUP_BIN" "$HOME/.cargo/bin/rustup"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:$PATH"
+hash -r 2>/dev/null || true
+echo "rust 自检: cargo=$(command -v cargo || echo MISSING) rustc=$(command -v rustc || echo MISSING)"
+if [ ! -x "$HOME/.cargo/bin/cargo" ] || [ ! -x "$HOME/.cargo/bin/rustc" ] || [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+  echo "ERROR: rust 代理缺失"; ls -l "$HOME/.cargo/bin" 2>/dev/null || true; "$TC_DIR/bin/cargo" --version || true; exit 1
+fi
+"$HOME/.cargo/bin/rustc" --version || { echo "ERROR: rustc 无法运行"; exit 1; }
+df -h "$WORK" | tail -1
+
+step 5/7 "预配置 + 拉取资源（大 IPSW，可能较久）"
+cd UniXNU
+export UNIXNU_ROOT="$(pwd)"
+./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+./unixnu fetch --os macos-27
+python3 ../device/scripts/prepare-macos-install.py
+df -h "$WORK" | tail -1
+
+step 6/7 "打包镜像"
+cd ../device
+scripts/package.sh --os macos-27 --page-size "$PAGE_SIZE" --ram "$RAM" --gpu-backend native --unixnu ../UniXNU --uefi ../uefi-sheng
+df -h "$WORK" | tail -1
+
+step 7/7 "生成根镜像"
+cd ../UniXNU
+python3 - <<'PY'
+import subprocess, sys
+sys.path.insert(0, 'scripts')
+from unixnu.cli import parser
+from unixnu.config import Context
+ctx = Context(parser().parse_args(['build','userdata','-D','../device','--os','macos-27']))
+objects = []
+for w in ctx.board['userdata']['windows']:
+    objects += ['--object', f"{w['name']}.vroot={ctx.tree}/build/verified-root-{w['name']}/hashes.bin"]
+subprocess.run(['./unixnu','build','userdata','--os','macos-27',*objects], check=True)
+PY
+
+OUT="$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata"
+ls -lh "$OUT" || true
+df -h "$WORK" | tail -1
+echo "== 压缩（稀疏保留） =="
+zstd -T4 -1 --sparse "$OUT/userdata-root.img" -o "$ROOT/userdata-root.img.zst" || true
+ls -lh "$ROOT/userdata-root.img.zst" 2>/dev/null || true
+echo "== 完成 @ $(date '+%H:%M:%S') =="
