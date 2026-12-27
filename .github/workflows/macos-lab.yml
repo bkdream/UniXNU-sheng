@@ -33,10 +33,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
-  cancel-in-progress: false
-
 jobs:
   local-inputs:
     if: inputs.export_build_inputs
@@ -47,6 +43,9 @@ jobs:
 
   images:
     if: ${{ !inputs.export_build_inputs }}
+    concurrency:
+      group: macos-lab-${{ github.ref }}-images-${{ inputs.page_size }}-lane${{ matrix.lane }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       max-parallel: 3
