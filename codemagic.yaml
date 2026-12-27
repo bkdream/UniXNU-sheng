@@ -14,6 +14,11 @@ workflows:
         script: bash ci/codemagic-build.sh
     artifacts:
       - userdata-root.img.zst
+      - payload.img
+      - kernel.macho
+      - kernel.macho.adt
+      - unixnu.toml
+      - package.manifest.json
 
   probe:
     name: Codemagic env probe
