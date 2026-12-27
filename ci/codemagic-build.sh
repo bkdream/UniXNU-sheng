@@ -77,21 +77,6 @@ git -C uefi-sheng fetch --depth 1 origin 5ab39e04dc2a06476681588376efde1631f2bb3
 git -C uefi-sheng checkout -q FETCH_HEAD
 echo "-- uefi-sheng HEAD: $(git -C uefi-sheng rev-parse --short HEAD) --"
 
-step 2b/7 "把 UFS 驱动的根分区名改成 unixnu"
-UFSH=$(grep -rl 'static const char wanted\[\] = "userdata"' "$WORK/UniXNU" 2>/dev/null | head -1)
-if [ -z "${UFSH:-}" ]; then UFSH=$(find "$WORK/UniXNU" -name RootLayout.h 2>/dev/null | head -1); fi
-echo "RootLayout.h -> ${UFSH:-NOT FOUND}"
-if [ -n "${UFSH:-}" ]; then
-  sed -i '' 's/static const char wanted\[\] = "userdata";/static const char wanted[] = "unixnu";/' "$UFSH"
-  sed -i '' 's/*why = "no userdata partition";/*why = "no unixnu partition";/' "$UFSH" || true
-  echo "--- 补丁后的关键行 ---"
-  grep -n 'wanted\[\]' "$UFSH" || true
-  grep -n 'no unixnu partition' "$UFSH" || true
-else
-  echo "ERROR: RootLayout.h 未找到"
-  exit 1
-fi
-
 step 3/7 "选 Xcode（取本机已安装的最高版本）"
 XC=$(python3 - <<'PY'
 import glob, re
@@ -169,6 +154,22 @@ export UNIXNU_ROOT="$(pwd)"
 ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
 ./unixnu fetch --os macos-27
 python3 ../device/scripts/prepare-macos-install.py
+
+step 5b/7 "把 UFS 驱动的根分区名改成 unixnu"
+UFSH=$(grep -rl 'static const char wanted\[\] = "userdata"' "$WORK" 2>/dev/null | head -1)
+if [ -z "${UFSH:-}" ]; then UFSH=$(grep -rl 'no userdata partition' "$WORK" 2>/dev/null | head -1); fi
+echo "RootLayout.h -> ${UFSH:-NOT FOUND}"
+if [ -n "${UFSH:-}" ]; then
+  sed -i '' 's/static const char wanted\[\] = "userdata";/static const char wanted[] = "unixnu";/' "$UFSH"
+  sed -i '' 's/*why = "no userdata partition";/*why = "no unixnu partition";/' "$UFSH" || true
+  echo "--- 补丁后的关键行 ---"
+  grep -n 'wanted\[\]' "$UFSH" || true
+  grep -n 'no unixnu partition' "$UFSH" || true
+  if grep -q 'static const char wanted\[\] = "unixnu";' "$UFSH"; then echo "PATCH OK"; else echo "PATCH MISSING"; exit 1; fi
+else
+  echo "ERROR: RootLayout.h 未找到"
+  exit 1
+fi
 df -h "$WORK" | tail -1
 
 step 6/7 "打包镜像"
