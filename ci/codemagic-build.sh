@@ -2,10 +2,12 @@
 set -euo pipefail
 PAGE_SIZE="${PAGE_SIZE:-16k}"
 RAM="${RAM:-12gb}"
+DATA_GIB="${DATA_GIB:-102}"   # unixnu 分区 120 GiB - 16.39 GiB 根镜像 - 1 GiB 日志保留 = 可用上限约 102.6 GiB
 ROOT="${CM_BUILD_DIR:-$(pwd)}"
 WORK="$ROOT/work"
 CORE_REF="24d4779e28a6536f18d42bdcb1ea5ce8f5a09009"   # v1.0.0 对齐的 UniXNU 提交
 NM_REF="7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"     # 该提交配套的 NativeMetal
+export UNIXNU_DATA_GIB="$DATA_GIB"
 step(){ echo "== [${1}] ${2} @ $(date '+%H:%M:%S') =="; }
 
 echo "== 环境概览 =="
@@ -13,6 +15,7 @@ echo "CPU/RAM: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || sysctl -n hw.
 df -h "$ROOT" | tail -1
 echo "UNIXNU_UNIQUE_CHIP_ID: ${UNIXNU_UNIQUE_CHIP_ID:-<未设置>}"
 echo "UNIXNU_LAB_PASSWORD: ${UNIXNU_LAB_PASSWORD:+<已设置>}${UNIXNU_LAB_PASSWORD:-<未设置>}"
+echo "DATA_GIB=$DATA_GIB  UNIXNU_DATA_GIB=$UNIXNU_DATA_GIB"
 echo "CORE_REF=$CORE_REF  NM_REF=$NM_REF"
 
 export MAKEFLAGS="-j4 -l4"
@@ -40,9 +43,9 @@ step 1/7 "复制 device 源码"
 rsync -a --exclude 'work/' "$ROOT/" device/
 ( cd device && git submodule update --init --recursive ) || true
 
-step 1b/7 "把 board.toml 的 userdata 窗口改到 macOS 用的那个分区"
+step 1b/7 "把 board.toml 的 userdata 窗口改到 macOS 用的那个分区，并设置 Data 种子大小"
 python3 - <<'PY'
-import re, pathlib
+import os, re, pathlib
 p = pathlib.Path('device/board.toml')
 t = p.read_text()
 new_first, new_last = '32549632', '64007162'
@@ -52,9 +55,16 @@ blk = m.group(0)
 blk = re.sub(r'"first_lba"\s*=\s*\d+', '"first_lba" = ' + new_first, blk)
 blk = re.sub(r'"last_lba"\s*=\s*\d+', '"last_lba" = ' + new_last, blk)
 t = t[:m.start()] + blk + t[m.end():]
+data_gib = os.environ.get('UNIXNU_DATA_GIB', '102')
+m2 = re.search(r'\["?os_overrides"?\."macos-27\.3-26C5035r"\."payload"\."runtime"\][^\[]*', t, re.S)
+assert m2, 'board.toml has no macOS payload.runtime section'
+blk2 = m2.group(0)
+blk2, count = re.subn(r'("?data_gib"?\s*=\s*)\d+', r'\g<1>' + data_gib, blk2)
+assert count == 1, 'data_gib not found in macOS payload.runtime section'
+t = t[:m2.start()] + blk2 + t[m2.end():]
 p.write_text(t)
 for l in t.splitlines():
-    if 'first_lba' in l or 'last_lba' in l or '"userdata"' in l:
+    if 'first_lba' in l or 'last_lba' in l or '"userdata"' in l or 'data_gib' in l:
         print(l)
 PY
 
@@ -174,7 +184,7 @@ df -h "$WORK" | tail -1
 
 step 6/7 "打包镜像"
 cd ../device
-scripts/package.sh --os macos-27 --page-size "$PAGE_SIZE" --ram "$RAM" --gpu-backend native --unixnu ../UniXNU --uefi ../uefi-sheng
+scripts/package.sh --os macos-27 --page-size "$PAGE_SIZE" --ram "$RAM" --gpu-backend native --unixnu ../UniXNU --uefi ../uefi-sheng --init-data
 df -h "$WORK" | tail -1
 
 if [ "${SKIP_ROOT_IMAGE:-1}" = "1" ]; then
@@ -215,5 +225,15 @@ echo "-- 产物校验 --"
 for f in payload.img kernel.macho kernel.macho.adt unixnu.toml userdata-root.img.zst; do
   if [ -f "$ROOT/$f" ]; then echo "$f $(wc -c < "$ROOT/$f") bytes $(shasum -a 256 "$ROOT/$f" | cut -d' ' -f1)"; fi
 done
+python3 - <<'PY'
+import json, pathlib
+m = json.loads((pathlib.Path(__import__('os').environ.get('CM_BUILD_DIR', '.')) / 'package.manifest.json').read_text())
+seed = m['runtime']['inputs']['data_ramdisk']
+old_210 = '5f18b80b4cb5f5ea4f918594239971dd59631ba08b62c4a9829fc00ca2b33f92'
+print(f'== Data seed check: data_ramdisk={seed} ==')
+if seed == old_210:
+    raise SystemExit('FAIL: still the 210 GiB Data seed, macOS cannot create Data on a 120 GiB unixnu partition')
+print('PASS: Data seed rebuilt (expected data_gib=%s)' % __import__('os').environ.get('UNIXNU_DATA_GIB', '102'))
+PY
 echo "== 全部完成 @ $(date '+%H:%M:%S') =="
 
