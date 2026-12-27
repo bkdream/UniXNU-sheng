@@ -40,6 +40,24 @@ step 1/7 "复制 device 源码"
 rsync -a --exclude 'work/' "$ROOT/" device/
 ( cd device && git submodule update --init --recursive ) || true
 
+step 1b/7 "把 board.toml 的 userdata 窗口改到 macOS 用的那个分区"
+python3 - <<'PY'
+import re, pathlib
+p = pathlib.Path('device/board.toml')
+t = p.read_text()
+new_first, new_last = '32549632', '64007162'
+m = re.search(r'\["userdata"\][^\[]*', t, re.S)
+assert m, 'board.toml has no ["userdata"] section'
+blk = m.group(0)
+blk = re.sub(r'"first_lba"\s*=\s*\d+', '"first_lba" = ' + new_first, blk)
+blk = re.sub(r'"last_lba"\s*=\s*\d+', '"last_lba" = ' + new_last, blk)
+t = t[:m.start()] + blk + t[m.end():]
+p.write_text(t)
+for l in t.splitlines():
+    if 'first_lba' in l or 'last_lba' in l or '"userdata"' in l:
+        print(l)
+PY
+
 step 2/7 "克隆依赖仓库（UniXNU 固定到 v1.0.0 对齐提交）"
 git init -q UniXNU
 git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
@@ -163,4 +181,19 @@ df -h "$WORK" | tail -1
 echo "== 压缩（稀疏保留） =="
 zstd -T4 -1 --sparse "$OUT/userdata-root.img" -o "$ROOT/userdata-root.img.zst" || true
 ls -lh "$ROOT/userdata-root.img.zst" 2>/dev/null || true
-echo "== 完成 @ $(date '+%H:%M:%S') =="
+step 8/8 "把 macOS 启动件取到产物目录"
+for f in payload.img kernel.macho kernel.macho.adt package.manifest.json; do
+  p=$(find "$WORK" -type f -name "$f" 2>/dev/null | head -1)
+  if [ -n "${p:-}" ]; then cp -v "$p" "$ROOT/$f"; fi
+done
+if [ -f "$ROOT/payload.img" ]; then
+  echo "-- payload 里的 EFI/UniXNU 内容 --"
+  mdir -i "$ROOT/payload.img" ::/EFI/UniXNU/ || true
+  mcopy -o -i "$ROOT/payload.img" ::/EFI/UniXNU/unixnu.toml "$ROOT/unixnu.toml" || true
+fi
+echo "-- 产物校验 --"
+for f in payload.img kernel.macho kernel.macho.adt unixnu.toml userdata-root.img.zst; do
+  if [ -f "$ROOT/$f" ]; then echo "$f $(wc -c < "$ROOT/$f") bytes $(shasum -a 256 "$ROOT/$f" | cut -d' ' -f1)"; fi
+done
+echo "== 全部完成 @ $(date '+%H:%M:%S') =="
+
