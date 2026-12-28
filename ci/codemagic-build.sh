@@ -5,8 +5,8 @@ RAM="${RAM:-12gb}"
 DATA_GIB="${DATA_GIB:-102}"   # unixnu 分区 120 GiB - 16.39 GiB 根镜像 - 1 GiB 日志保留 = 可用上限约 102.6 GiB
 ROOT="${CM_BUILD_DIR:-$(pwd)}"
 WORK="$ROOT/work"
-CORE_REF="24d4779e28a6536f18d42bdcb1ea5ce8f5a09009"   # v1.0.0 对齐的 UniXNU 提交
-NM_REF="7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"     # 该提交配套的 NativeMetal
+CORE_REF="e839161d2405ef2fcb4bea26ba72e6203aabc1bf"   # v1.0.2 companion-pins.toml
+NM_REF="6e484f522ef620d1fa93a58a32f3f27ea054b43e"     # v1.0.2 配套的 NativeMetal
 export UNIXNU_DATA_GIB="$DATA_GIB"
 step(){ echo "== [${1}] ${2} @ $(date '+%H:%M:%S') =="; }
 
@@ -68,7 +68,7 @@ for l in t.splitlines():
         print(l)
 PY
 
-step 2/7 "克隆依赖仓库（UniXNU 固定到 v1.0.0 对齐提交）"
+step 2/7 "克隆依赖仓库（固定到 v1.0.2 companion-pins.toml）"
 git init -q UniXNU
 git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
 git -C UniXNU fetch --depth 1 origin "$CORE_REF"
@@ -83,7 +83,7 @@ git -C NativeMetal checkout -q FETCH_HEAD
 echo "-- NativeMetal HEAD: $(git -C NativeMetal rev-parse --short HEAD) --"
 
 git clone --depth 1 https://github.com/UniXNU/uefi-sheng.git uefi-sheng
-git -C uefi-sheng fetch --depth 1 origin 5ab39e04dc2a06476681588376efde1631f2bb33
+git -C uefi-sheng fetch --depth 1 origin f8cd5789f33614fabee0901fbb512b050efbaa58
 git -C uefi-sheng checkout -q FETCH_HEAD
 echo "-- uefi-sheng HEAD: $(git -C uefi-sheng rev-parse --short HEAD) --"
 
