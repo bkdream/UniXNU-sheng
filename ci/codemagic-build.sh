@@ -1,22 +1,33 @@
 #!/bin/bash
+# UniXNU-sheng v1.1.2 构建脚本（基于 ci_build_102gib.sh，适配双启 unixnu 分区）
+# 用法：在 Codemagic macOS 环境（或任意 macOS 构建机）以本仓库根目录为 CM_BUILD_DIR 运行
+# 关键环境变量：
+#   UNIXNU_UNIQUE_CHIP_ID  必须与当前安装一致（默认 00000001，见上次构建日志）
+#   UNIXNU_LAB_PASSWORD    默认 password；建议设置与当前账户一致
+#   DATA_GIB               默认 102（unixnu 120 GiB - 根镜像 16.39 GiB - 1 GiB 日志保留）
+#   DATA_SEED_FILE         可选：当前安装的原始 data.dbr 路径，用于保数据升级
 set -euo pipefail
 PAGE_SIZE="${PAGE_SIZE:-16k}"
 RAM="${RAM:-12gb}"
-DATA_GIB="${DATA_GIB:-102}"   # unixnu 分区 120 GiB - 16.39 GiB 根镜像 - 1 GiB 日志保留 = 可用上限约 102.6 GiB
+DATA_GIB="${DATA_GIB:-102}"
 ROOT="${CM_BUILD_DIR:-$(pwd)}"
 WORK="$ROOT/work"
-CORE_REF="e839161d2405ef2fcb4bea26ba72e6203aabc1bf"   # v1.0.2 companion-pins.toml
-NM_REF="6e484f522ef620d1fa93a58a32f3f27ea054b43e"     # v1.0.2 配套的 NativeMetal
+# v1.1.2 configs/companion-pins.toml
+CORE_REF="114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
+NM_REF="2ff51c48d99817a3ae586108388e8a3af4cd219b"
+UEFI_REF="f8cd5789f33614fabee0901fbb512b050efbaa58"
 export UNIXNU_DATA_GIB="$DATA_GIB"
+DATA_SEED_FILE="${DATA_SEED_FILE:-$ROOT/ci/data.dbr}"
 step(){ echo "== [${1}] ${2} @ $(date '+%H:%M:%S') =="; }
 
-echo "== 环境概览 =="
+echo "== 环境概览（v1.1.2） =="
 echo "CPU/RAM: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || sysctl -n hw.model) / $(sysctl -n hw.memsize | awk '{printf "%.1f GB", $1/1073741824}')"
 df -h "$ROOT" | tail -1
 echo "UNIXNU_UNIQUE_CHIP_ID: ${UNIXNU_UNIQUE_CHIP_ID:-<未设置>}"
 echo "UNIXNU_LAB_PASSWORD: ${UNIXNU_LAB_PASSWORD:+<已设置>}${UNIXNU_LAB_PASSWORD:-<未设置>}"
 echo "DATA_GIB=$DATA_GIB  UNIXNU_DATA_GIB=$UNIXNU_DATA_GIB"
-echo "CORE_REF=$CORE_REF  NM_REF=$NM_REF"
+echo "CORE_REF=$CORE_REF  NM_REF=$NM_REF  UEFI_REF=$UEFI_REF"
+echo "DATA_SEED_FILE=${DATA_SEED_FILE:-<未提供，将生成新 Data seed>}"
 
 export MAKEFLAGS="-j4 -l4"
 export CARGO_BUILD_JOBS=4
@@ -68,7 +79,7 @@ for l in t.splitlines():
         print(l)
 PY
 
-step 2/7 "克隆依赖仓库（固定到 v1.0.2 companion-pins.toml）"
+step 2/7 "克隆依赖仓库（v1.1.2 pinned companion commits）"
 git init -q UniXNU
 git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
 git -C UniXNU fetch --depth 1 origin "$CORE_REF"
@@ -82,8 +93,9 @@ git -C NativeMetal fetch --depth 1 origin "$NM_REF"
 git -C NativeMetal checkout -q FETCH_HEAD
 echo "-- NativeMetal HEAD: $(git -C NativeMetal rev-parse --short HEAD) --"
 
-git clone --depth 1 https://github.com/UniXNU/uefi-sheng.git uefi-sheng
-git -C uefi-sheng fetch --depth 1 origin f8cd5789f33614fabee0901fbb512b050efbaa58
+git init -q uefi-sheng
+git -C uefi-sheng remote add origin https://github.com/UniXNU/uefi-sheng.git
+git -C uefi-sheng fetch --depth 1 origin "$UEFI_REF"
 git -C uefi-sheng checkout -q FETCH_HEAD
 echo "-- uefi-sheng HEAD: $(git -C uefi-sheng rev-parse --short HEAD) --"
 
@@ -132,7 +144,6 @@ export NATIVE_METAL_DIR="$(pwd)/NativeMetal"
 export UNIXNU_NATIVEMETAL_DIR="$(pwd)/NativeMetal"
 RUST_CHANNEL=stable
 [ -f NativeMetal/rust-toolchain.toml ] && RUST_CHANNEL=$(python3 -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain',{}).get('channel','stable'))")
-echo "-- rust 通道: $RUST_CHANNEL --"
 RUSTUP_BIN="$(command -v rustup || true)"
 [ -n "$RUSTUP_BIN" ] || RUSTUP_BIN="/opt/homebrew/opt/rustup/bin/rustup"
 if [ ! -x "$RUSTUP_BIN" ]; then brew install rustup || true; RUSTUP_BIN="/opt/homebrew/opt/rustup/bin/rustup"; fi
@@ -143,7 +154,6 @@ fi
 TC_ROOT="$HOME/.rustup/toolchains"
 TC_DIR="$TC_ROOT/${RUST_CHANNEL}-aarch64-apple-darwin"
 if [ ! -d "$TC_DIR" ]; then TC_DIR="$(ls -d "$TC_ROOT"/* 2>/dev/null | head -1 || true)"; fi
-echo "toolchain dir: $TC_DIR"
 mkdir -p "$HOME/.cargo/bin"
 for b in cargo rustc rustdoc rustfmt; do
   if [ -x "$TC_DIR/bin/$b" ]; then ln -sf "$TC_DIR/bin/$b" "$HOME/.cargo/bin/$b"; fi
@@ -153,7 +163,7 @@ export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:$PATH"
 hash -r 2>/dev/null || true
 echo "rust 自检: cargo=$(command -v cargo || echo MISSING) rustc=$(command -v rustc || echo MISSING)"
 if [ ! -x "$HOME/.cargo/bin/cargo" ] || [ ! -x "$HOME/.cargo/bin/rustc" ] || [ ! -x "$HOME/.cargo/bin/rustup" ]; then
-  echo "ERROR: rust 代理缺失"; ls -l "$HOME/.cargo/bin" 2>/dev/null || true; "$TC_DIR/bin/cargo" --version || true; exit 1
+  echo "ERROR: rust 代理缺失"; exit 1
 fi
 "$HOME/.cargo/bin/rustc" --version || { echo "ERROR: rustc 无法运行"; exit 1; }
 df -h "$WORK" | tail -1
@@ -163,6 +173,19 @@ cd UniXNU
 export UNIXNU_ROOT="$(pwd)"
 ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
 ./unixnu fetch --os macos-27
+
+# 在 prepare-macos-install.py 之前放入当前安装的原始 data.dbr，确保直接复用而不重建 seed
+RUNTIME_DIR="$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime"
+mkdir -p "$RUNTIME_DIR"
+if [ -n "${DATA_SEED_FILE:-}" ] && [ -f "$DATA_SEED_FILE" ]; then
+  cp -v "$DATA_SEED_FILE" "$RUNTIME_DIR/data.dbr"
+  echo "== 使用已有 data.dbr（跳过 --init-data） =="
+  INIT_ARG=""
+else
+  echo "== 无 data.dbr，将生成新 Data seed（需要 data-reset=1 首次初始化） =="
+  INIT_ARG="--init-data"
+fi
+
 python3 ../device/scripts/prepare-macos-install.py
 
 step 5b/7 "把 UFS 驱动的根分区名改成 unixnu"
@@ -171,48 +194,24 @@ if [ -z "${UFSH:-}" ]; then UFSH=$(grep -rl 'no userdata partition' "$WORK" 2>/d
 echo "RootLayout.h -> ${UFSH:-NOT FOUND}"
 if [ -n "${UFSH:-}" ]; then
   sed -i '' 's/static const char wanted\[\] = "userdata";/static const char wanted[] = "unixnu";/' "$UFSH"
-  sed -i '' 's/*why = "no userdata partition";/*why = "no unixnu partition";/' "$UFSH" || true
-  echo "--- 补丁后的关键行 ---"
+  sed -i '' 's/\*why = "no userdata partition";/*why = "no unixnu partition";/' "$UFSH" || true
   grep -n 'wanted\[\]' "$UFSH" || true
-  grep -n 'no unixnu partition' "$UFSH" || true
   if grep -q 'static const char wanted\[\] = "unixnu";' "$UFSH"; then echo "PATCH OK"; else echo "PATCH MISSING"; exit 1; fi
 else
   echo "ERROR: RootLayout.h 未找到"
   exit 1
 fi
+
 df -h "$WORK" | tail -1
 
 step 6/7 "打包镜像"
 cd ../device
-scripts/package.sh --os macos-27 --page-size "$PAGE_SIZE" --ram "$RAM" --gpu-backend native --unixnu ../UniXNU --uefi ../uefi-sheng --init-data
+# shellcheck disable=SC2086
+scripts/package.sh --os macos-27 --page-size "$PAGE_SIZE" --ram "$RAM" --gpu-backend native --unixnu ../UniXNU --uefi ../uefi-sheng $INIT_ARG
 df -h "$WORK" | tail -1
 
-if [ "${SKIP_ROOT_IMAGE:-1}" = "1" ]; then
-  step 7/7 "跳过根镜像生成（已有可用根镜像）"
-else
-step 7/7 "生成根镜像"
-cd ../UniXNU
-python3 - <<'PY'
-import subprocess, sys
-sys.path.insert(0, 'scripts')
-from unixnu.cli import parser
-from unixnu.config import Context
-ctx = Context(parser().parse_args(['build','userdata','-D','../device','--os','macos-27']))
-objects = []
-for w in ctx.board['userdata']['windows']:
-    objects += ['--object', f"{w['name']}.vroot={ctx.tree}/build/verified-root-{w['name']}/hashes.bin"]
-subprocess.run(['./unixnu','build','userdata','--os','macos-27',*objects], check=True)
-PY
-
-OUT="$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata"
-ls -lh "$OUT" || true
-df -h "$WORK" | tail -1
-echo "== 压缩（稀疏保留） =="
-zstd -T4 -1 --sparse "$OUT/userdata-root.img" -o "$ROOT/userdata-root.img.zst" || true
-ls -lh "$ROOT/userdata-root.img.zst" 2>/dev/null || true
-fi
-step 8/8 "把 macOS 启动件取到产物目录"
-for f in payload.img kernel.macho kernel.macho.adt package.manifest.json; do
+step 7/7 "把 macOS 启动件取到产物目录"
+for f in payload.img kernel.macho kernel.macho.adt package.manifest.json boot.img boot-12gb.img; do
   p=$(find "$WORK" -type f -name "$f" 2>/dev/null | head -1)
   if [ -n "${p:-}" ]; then cp -v "$p" "$ROOT/$f"; fi
 done
@@ -222,18 +221,19 @@ if [ -f "$ROOT/payload.img" ]; then
   mcopy -o -i "$ROOT/payload.img" ::/EFI/UniXNU/unixnu.toml "$ROOT/unixnu.toml" || true
 fi
 echo "-- 产物校验 --"
-for f in payload.img kernel.macho kernel.macho.adt unixnu.toml userdata-root.img.zst; do
+for f in payload.img kernel.macho boot.img boot-12gb.img unixnu.toml package.manifest.json; do
   if [ -f "$ROOT/$f" ]; then echo "$f $(wc -c < "$ROOT/$f") bytes $(shasum -a 256 "$ROOT/$f" | cut -d' ' -f1)"; fi
 done
 python3 - <<'PY'
-import json, pathlib
-m = json.loads((pathlib.Path(__import__('os').environ.get('CM_BUILD_DIR', '.')) / 'package.manifest.json').read_text())
-seed = m['runtime']['inputs']['data_ramdisk']
-old_210 = '5f18b80b4cb5f5ea4f918594239971dd59631ba08b62c4a9829fc00ca2b33f92'
-print(f'== Data seed check: data_ramdisk={seed} ==')
-if seed == old_210:
-    raise SystemExit('FAIL: still the 210 GiB Data seed, macOS cannot create Data on a 120 GiB unixnu partition')
-print('PASS: Data seed rebuilt (expected data_gib=%s)' % __import__('os').environ.get('UNIXNU_DATA_GIB', '102'))
+import json, os, pathlib
+m = json.loads((pathlib.Path(os.environ.get('CM_BUILD_DIR', '.')) / 'package.manifest.json').read_text())
+inputs = m['runtime']['inputs']
+print('== Data seed check ==')
+for k, v in inputs.items():
+    print(f'  {k} = {v}')
+EXPECTED = '1347dd32cda6528828d9e3ea6cf23abb1f6e3b525c87a5a94fd0e22f55aa67d4'
+if inputs.get('data_ramdisk') != EXPECTED:
+    raise SystemExit('FAIL: Data seed changed from current installation; do NOT flash without data-reset=1')
+print('PASS: same Data seed as current installation (Apple ID / keychain / files preserved)')
 PY
 echo "== 全部完成 @ $(date '+%H:%M:%S') =="
-
