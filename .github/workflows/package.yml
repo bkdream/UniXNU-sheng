@@ -324,6 +324,18 @@ jobs:
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
 
+      - name: patch dual-boot root layout
+        run: |
+          UFSH=$(grep -rl 'static const char wanted\[\] = "userdata"' device/drivers UniXNU 2>/dev/null | head -1)
+          if [ -z "$UFSH" ]; then UFSH=$(grep -rl 'no userdata partition' device/drivers UniXNU 2>/dev/null | head -1); fi
+          echo "RootLayout.h -> ${UFSH:-NOT FOUND}"
+          [ -n "$UFSH" ] || { echo "ERROR: RootLayout.h not found" >&2; exit 1; }
+          sed -i '' 's/static const char wanted\[\] = "userdata";/static const char wanted[] = "unixnu";/' "$UFSH"
+          sed -i '' 's/\*why = "no userdata partition";/*why = "no unixnu partition";/' "$UFSH" || true
+          grep -n 'wanted\[\]' "$UFSH"
+          grep -q 'static const char wanted\[\] = "unixnu";' "$UFSH"
+          echo "PATCH OK: wanted[] = unixnu"
+
       - name: package
         working-directory: device
         env:
